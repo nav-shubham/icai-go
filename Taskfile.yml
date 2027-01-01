@@ -9,6 +9,11 @@ tasks:
     cmds:
       - gofumpt -w .
 
+  pdfjs:fetch:
+    desc: Download and verify pinned PDF.js 3.11.174 into web/pdfjs
+    cmds:
+      - go run ./scripts/fetchpdfjs
+
   web:check:
     desc: Run svelte-check and build Vite bundle
     dir: web
@@ -17,8 +22,8 @@ tasks:
       - npm run build
 
   check:
-    desc: Run frontend check/build, gofumpt, go vet, staticcheck, and Go tests
-    deps: [web:check]
+    desc: Fetch PDF.js, check/build UI, run gofumpt, go vet, staticcheck, and Go tests
+    deps: [pdfjs:fetch, web:check]
     cmds:
       - |
         UNFORMATTED="$(gofumpt -l .)"
@@ -32,7 +37,7 @@ tasks:
       - CGO_ENABLED=0 go test -count=1 ./...
 
   build:
-    desc: Build UI and static Go binary for the current OS
-    deps: [web:check]
+    desc: Build UI with embedded PDF.js and static Go binary for the current OS
+    deps: [pdfjs:fetch, web:check]
     cmds:
       - CGO_ENABLED=0 go build -trimpath -o dist/icai ./cmd/icai

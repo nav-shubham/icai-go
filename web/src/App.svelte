@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import Login from './lib/Login.svelte';
+  import PdfViewer from './lib/PdfViewer.svelte';
   import VirtualList from './lib/VirtualList.svelte';
   import {
     UnauthorizedError,
@@ -125,10 +126,6 @@
     `${activeCategory}|${searchQuery}|${selectedYear}|${selectedMonth}|${selectedVolume}|${selectedRead}`,
   );
 
-  let iframeSrc = $derived(
-    activePdfUrl ? `/pdfjs/web/viewer.html?file=${encodeURIComponent(activePdfUrl)}` : '',
-  );
-
   async function loadLibrary() {
     loadError = '';
     try {
@@ -207,6 +204,11 @@
       readMap = { ...readMap, [item.filename]: { isRead: currentlyRead, page } };
       console.error('Failed to toggle read status', err);
     }
+  }
+
+  function updateReadEntry(filename: string, page: number, isRead: boolean) {
+    const alreadyRead = isEntryRead(readMap, filename);
+    readMap = { ...readMap, [filename]: { isRead: alreadyRead || isRead, page } };
   }
 
   async function handleLogout() {
@@ -420,7 +422,22 @@
               </div>
             </div>
 
-            <iframe title={activeItem.title} src={iframeSrc} class="pdf-frame"></iframe>
+            <PdfViewer
+              category={activeCategory}
+              filename={activeItem.filename}
+              title={activeItem.title}
+              pdfUrl={activePdfUrl}
+              initialPage={getLastPage(readMap, activeItem.filename)}
+              onPageChange={(current, total) => {
+                viewerPage = { current, total };
+              }}
+              onAutoRead={(file, page) => updateReadEntry(file, page, true)}
+              onSavePageSynced={(file, page, isRead) => updateReadEntry(file, page, isRead)}
+              onUnauthorized={() => {
+                closeViewer();
+                authState = 'login';
+              }}
+            />
           </div>
         {/if}
       </main>
@@ -899,13 +916,6 @@
     background: hsla(0, 70%, 45%, 0.14);
     color: hsl(0, 85%, 66%);
     border-color: hsla(0, 70%, 45%, 0.32);
-  }
-
-  .pdf-frame {
-    flex: 1;
-    width: 100%;
-    height: 100%;
-    border: none;
   }
 
   @media (max-width: 900px) {

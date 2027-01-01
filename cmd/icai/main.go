@@ -83,7 +83,12 @@ func run(host string, port int, libFlag, uiDir string) error {
 		if err != nil {
 			return fmt.Errorf("load embedded UI: %w", err)
 		}
+		embeddedPDFJS, err := web.PDFJSFS()
+		if err != nil {
+			return fmt.Errorf("load embedded PDF.js: %w", err)
+		}
 		uiFS = embedded
+		pdfjsFS = embeddedPDFJS
 	}
 
 	srv := server.New(server.Options{
