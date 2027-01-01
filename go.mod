@@ -1,0 +1,3 @@
+module github.com/nav-shubham/icai-go
+
+go 1.27.5

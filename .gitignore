@@ -1,0 +1,24 @@
+# Binaries & build outputs
+/icai
+/icai.exe
+/dist/
+/web/dist/
+/web/node_modules/
+/web/pdfjs/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+session.secret
+
+# Library & runtime data (never commit)
+*.pdf
+journal_index.json
+read_articles.json
+backups/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.tmp

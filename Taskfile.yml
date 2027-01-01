@@ -1,0 +1,29 @@
+version: "3"
+
+env:
+  PATH: "{{.HOME}}/.local/share/go/bin:{{.HOME}}/go/bin:{{.HOME}}/.local/bin:{{.PATH}}"
+
+tasks:
+  fmt:
+    desc: Format Go files with gofumpt
+    cmds:
+      - gofumpt -w .
+
+  check:
+    desc: Run gofumpt check, go vet, staticcheck, and Go tests
+    cmds:
+      - |
+        UNFORMATTED="$(gofumpt -l .)"
+        if [ -n "$UNFORMATTED" ]; then
+          echo "Unformatted files (run 'gofumpt -w .'):"
+          echo "$UNFORMATTED"
+          exit 1
+        fi
+      - go vet ./...
+      - staticcheck ./...
+      - CGO_ENABLED=0 go test -count=1 ./...
+
+  build:
+    desc: Build static Go binary for the current OS
+    cmds:
+      - CGO_ENABLED=0 go build -trimpath -o dist/icai ./cmd/icai
