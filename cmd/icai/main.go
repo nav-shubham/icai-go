@@ -22,6 +22,7 @@ import (
 	"github.com/nav-shubham/icai-go/internal/library"
 	"github.com/nav-shubham/icai-go/internal/readstate"
 	"github.com/nav-shubham/icai-go/internal/server"
+	"github.com/nav-shubham/icai-go/web"
 )
 
 var version = "dev"
@@ -77,6 +78,12 @@ func run(host string, port int, libFlag, uiDir string) error {
 		if info, err := os.Stat(pdfjsPath); err == nil && info.IsDir() {
 			pdfjsFS = os.DirFS(pdfjsPath)
 		}
+	} else {
+		embedded, err := web.DistFS()
+		if err != nil {
+			return fmt.Errorf("load embedded UI: %w", err)
+		}
+		uiFS = embedded
 	}
 
 	srv := server.New(server.Options{

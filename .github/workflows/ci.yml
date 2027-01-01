@@ -10,13 +10,14 @@ permissions:
 
 env:
   GO_VERSION: "1.27.5"
+  NODE_VERSION: "26"
   GOFUMPT_VERSION: "v0.12.0"
   STATICCHECK_VERSION: "v0.8.2"
   CGO_ENABLED: "0"
 
 jobs:
-  go-checks:
-    name: Go checks & tests (${{ matrix.os }})
+  checks:
+    name: Build & test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -25,6 +26,25 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Svelte check
+        working-directory: web
+        run: npm run check
+
+      - name: Build frontend
+        working-directory: web
+        run: npm run build
 
       - name: Set up Go
         uses: actions/setup-go@v7.1.0
