@@ -1,4 +1,13 @@
-import type { Category, JournalIndex, ReadStateMap } from './types';
+import type {
+  ArticleMeta,
+  Category,
+  ItemRef,
+  JournalIndex,
+  OpenTab,
+  PageBookmark,
+  ReadStateMap,
+  StudyState,
+} from './types';
 
 export class UnauthorizedError extends Error {
   constructor() {
@@ -57,20 +66,73 @@ export async function fetchIndex(): Promise<JournalIndex> {
   return checkOK<JournalIndex>(res);
 }
 
-export async function markRead(filename: string): Promise<void> {
-  const res = await fetch(`/api/mark_read?filename=${encodeURIComponent(filename)}`);
+export async function fetchStudyState(): Promise<StudyState> {
+  const res = await fetch('/api/study');
+  return checkOK<StudyState>(res);
+}
+
+export async function savePage(
+  filename: string,
+  page: number,
+  isRead: boolean,
+  category?: Category,
+): Promise<void> {
+  const params = new URLSearchParams({
+    filename,
+    page: String(page),
+    is_read: isRead ? 'true' : 'false',
+  });
+  if (category) params.set('category', category);
+  const res = await fetch(`/api/save_page?${params.toString()}`);
   await checkOK<{ success: boolean }>(res);
 }
 
-export async function toggleRead(filename: string): Promise<boolean> {
-  const res = await fetch(`/api/toggle_read?filename=${encodeURIComponent(filename)}`);
-  const data = await checkOK<{ success: boolean; isRead: boolean }>(res);
-  return data.isRead;
+export async function setStudyRead(
+  category: Category,
+  filename: string,
+  isRead: boolean,
+  page: number,
+): Promise<{ isRead: boolean; page: number; readAt: string }> {
+  const res = await fetch('/api/study/read', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ category, filename, isRead, page }),
+  });
+  return checkOK<{ success: boolean; isRead: boolean; page: number; readAt: string }>(res);
 }
 
-export async function savePage(filename: string, page: number, isRead: boolean): Promise<void> {
-  const url = `/api/save_page?filename=${encodeURIComponent(filename)}&page=${encodeURIComponent(String(page))}&is_read=${isRead ? 'true' : 'false'}`;
-  const res = await fetch(url);
+export async function saveArticleMeta(payload: {
+  category: Category;
+  filename: string;
+  bookmarked: boolean;
+  pageBookmarks: PageBookmark[];
+  tags: string[];
+  notes: string;
+}): Promise<{ key: string; meta: ArticleMeta }> {
+  const res = await fetch('/api/study/meta', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return checkOK<{ success: boolean; key: string; meta: ArticleMeta }>(res);
+}
+
+export async function saveReadingList(items: ItemRef[]): Promise<ItemRef[]> {
+  const res = await fetch('/api/study/reading_list', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ items }),
+  });
+  const data = await checkOK<{ success: boolean; items: ItemRef[] }>(res);
+  return data.items;
+}
+
+export async function saveOpenTabs(tabs: OpenTab[], activeTab: ItemRef | null): Promise<void> {
+  const res = await fetch('/api/study/tabs', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tabs, activeTab }),
+  });
   await checkOK<{ success: boolean }>(res);
 }
 

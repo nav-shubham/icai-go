@@ -35,9 +35,11 @@
 <main class="login-page">
   <div class={['login-card', { shake: shaking }]}>
     <div class="header">
-      <div class="logo">📚</div>
-      <h1 class="title">Library Gate</h1>
-      <p class="subtitle">Please authenticate to access the journals</p>
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>ICAI Reader</span>
+      </div>
+      <p class="subtitle">Sign in to access your journal library</p>
     </div>
 
     <form onsubmit={handleSubmit}>
@@ -48,7 +50,7 @@
           type="text"
           autocomplete="username"
           required
-          placeholder="Enter username"
+          placeholder="Username"
           bind:value={username}
         />
       </div>
@@ -60,150 +62,114 @@
           type="password"
           autocomplete="current-password"
           required
-          placeholder="Enter password"
+          placeholder="Password"
           bind:value={password}
         />
       </div>
 
       <button type="submit" class="btn-login" disabled={submitting}>
-        {submitting ? 'Authenticating...' : 'Authenticate'}
+        {submitting ? 'Signing in…' : 'Sign in'}
       </button>
 
-      <div class="error-message" role="alert">{error}</div>
+      {#if error}
+        <div class="error-message" role="alert">{error}</div>
+      {/if}
     </form>
   </div>
 </main>
 
 <style>
   .login-page {
-    background-color: var(--bg-deep);
-    color: var(--text-primary);
+    background: var(--bg-base);
+    color: var(--text);
     display: flex;
     align-items: center;
     justify-content: center;
     height: 100vh;
     width: 100%;
-    position: relative;
-    overflow: hidden;
-  }
-
-  .login-page::before,
-  .login-page::after {
-    content: '';
-    position: absolute;
-    width: 320px;
-    height: 320px;
-    border-radius: 50%;
-    filter: blur(120px);
-    opacity: 0.16;
-    pointer-events: none;
-  }
-
-  .login-page::before {
-    background: var(--accent-primary);
-    top: 20%;
-    left: 25%;
-  }
-
-  .login-page::after {
-    background: hsl(210, 80%, 50%);
-    bottom: 20%;
-    right: 25%;
+    padding: var(--s4);
   }
 
   .login-card {
-    position: relative;
-    z-index: 1;
-    background: hsla(222, 28%, 9%, 0.78);
-    border: 1px solid hsla(223, 20%, 20%, 0.85);
-    backdrop-filter: blur(16px);
-    border-radius: 16px;
-    padding: 2.5rem;
-    width: min(400px, calc(100vw - 2rem));
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 28px 26px;
+    width: min(360px, 100%);
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
   }
 
   .header {
-    text-align: center;
-    margin-bottom: 2rem;
+    margin-bottom: var(--s5);
   }
 
-  .logo {
-    font-size: 2.4rem;
-    margin-bottom: 0.5rem;
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    margin-bottom: 4px;
   }
 
-  .title {
-    font-family: var(--font-display);
-    font-size: 1.6rem;
-    font-weight: 700;
-    margin-bottom: 0.35rem;
-    background: var(--accent-gradient);
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
+  .brand-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+    background: var(--accent);
   }
 
   .subtitle {
-    font-size: 0.85rem;
-    color: var(--text-secondary);
+    font-size: 12.5px;
+    color: var(--text-muted);
   }
 
   .form-group {
-    margin-bottom: 1.2rem;
+    margin-bottom: var(--s3);
     display: flex;
     flex-direction: column;
-    gap: 0.45rem;
+    gap: 5px;
   }
 
   label {
-    font-size: 0.78rem;
+    font-size: 11px;
     font-weight: 500;
     color: var(--text-secondary);
     text-transform: uppercase;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.04em;
   }
 
   input {
     width: 100%;
-    padding: 0.8rem 1rem;
-    background: hsla(223, 25%, 5%, 0.85);
-    border: 1px solid hsla(223, 20%, 20%, 0.85);
-    border-radius: 8px;
-    color: var(--text-primary);
-    font-family: var(--font-sans);
-    font-size: 0.92rem;
-    outline: none;
-    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    height: 34px;
+    padding: 0 10px;
+    background: var(--bg-base);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    font-size: 13px;
+    color: var(--text);
   }
 
   input:focus {
-    border-color: var(--accent-primary);
-    box-shadow: 0 0 8px hsla(180, 75%, 48%, 0.22);
+    border-color: var(--accent);
+    outline: none;
   }
 
   .btn-login {
     width: 100%;
-    padding: 0.9rem;
-    margin-top: 1.25rem;
-    background: var(--accent-gradient);
-    border: none;
-    border-radius: 8px;
-    color: var(--bg-deep);
-    font-family: var(--font-sans);
+    height: 34px;
+    margin-top: var(--s2);
+    background: var(--accent);
+    color: #0b1114;
+    border-radius: var(--radius-md);
     font-weight: 600;
-    font-size: 0.95rem;
-    cursor: pointer;
-    box-shadow: var(--accent-glow);
-    transition: opacity 0.2s ease, transform 0.15s ease;
+    font-size: 13px;
+    transition: filter 0.12s;
   }
 
   .btn-login:hover:not(:disabled) {
-    opacity: 0.94;
-  }
-
-  .btn-login:active:not(:disabled) {
-    transform: scale(0.985);
+    filter: brightness(1.08);
   }
 
   .btn-login:disabled {
@@ -212,15 +178,17 @@
   }
 
   .error-message {
-    color: hsl(0, 82%, 66%);
-    font-size: 0.82rem;
-    text-align: center;
-    margin-top: 1rem;
-    min-height: 1.2rem;
+    color: var(--danger);
+    background: var(--danger-dim);
+    border: 1px solid rgba(248, 113, 113, 0.35);
+    border-radius: var(--radius-sm);
+    padding: 6px 10px;
+    font-size: 12px;
+    margin-top: var(--s3);
   }
 
   .shake {
-    animation: shake 0.4s ease;
+    animation: shake 0.36s ease;
   }
 
   @keyframes shake {
@@ -228,13 +196,12 @@
     100% {
       transform: translateX(0);
     }
-    20%,
-    60% {
-      transform: translateX(-6px);
+    25%,
+    75% {
+      transform: translateX(-5px);
     }
-    40%,
-    80% {
-      transform: translateX(6px);
+    50% {
+      transform: translateX(5px);
     }
   }
 </style>

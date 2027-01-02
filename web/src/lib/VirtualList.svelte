@@ -14,7 +14,7 @@
   let {
     items,
     itemHeight,
-    gap = 10,
+    gap = 0,
     overscan = 6,
     resetKey = '',
     keyOf,
@@ -49,24 +49,27 @@
     return () => ro.disconnect();
   });
 
+  let lastResetKey = '';
   $effect(() => {
-    // Scroll back to top when category or filter key changes.
-    void resetKey;
-    if (viewport) {
-      viewport.scrollTop = 0;
-      scrollTop = 0;
+    const rk = resetKey;
+    if (rk !== lastResetKey) {
+      lastResetKey = rk;
+      if (viewport) {
+        viewport.scrollTop = 0;
+        scrollTop = 0;
+      }
     }
   });
 </script>
 
 <div class="vlist-viewport" bind:this={viewport} onscroll={handleScroll}>
   {#if items.length === 0}
-    <div class="vlist-empty">No matching articles found in library.</div>
+    <div class="vlist-empty">No articles match your search and filters.</div>
   {:else}
     <div class="vlist-spacer" style="height: {totalHeight}px;">
       {#each visibleItems as item, i (keyOf(item))}
         <div
-          class="vlist-row"
+          class="vlist-row-wrap"
           style="transform: translateY({(startIndex + i) * stride}px); height: {itemHeight}px;"
         >
           {@render children(item)}
@@ -80,7 +83,6 @@
   .vlist-viewport {
     flex: 1;
     overflow-y: auto;
-    padding: 0 1rem 1rem;
     position: relative;
   }
 
@@ -89,7 +91,7 @@
     width: 100%;
   }
 
-  .vlist-row {
+  .vlist-row-wrap {
     position: absolute;
     top: 0;
     left: 0;
@@ -98,8 +100,8 @@
 
   .vlist-empty {
     text-align: center;
-    padding: 2rem 1rem;
+    padding: 28px 16px;
     color: var(--text-muted);
-    font-size: 0.9rem;
+    font-size: 12px;
   }
 </style>

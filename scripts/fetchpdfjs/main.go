@@ -17,13 +17,13 @@ import (
 )
 
 const (
-	pdfjsVersion = "3.11.174"
+	pdfjsVersion = "6.5.438"
 	pdfjsURL     = "https://github.com/mozilla/pdf.js/releases/download/v" + pdfjsVersion + "/pdfjs-" + pdfjsVersion + "-dist.zip"
-	// Verified SHA-256 hex digest of pdfjs-3.11.174-dist.zip.
-	expectedSHA256 = "ba1b54ba0d26618776c036e68d61ea20f76120a616251817b09fa133150da635"
+	// Verified SHA-256 hex digest of pdfjs-6.5.438-dist.zip (fixes CVE-2024-4367, includes highlight tool).
+	expectedSHA256 = "fcbe9ba21d9911843e3502adc178a7f549a524a4055f887bedc942e5490c6ba1"
 )
 
-const beforeUnloadPatch = `    <!-- Block beforeunload prompt warning -->
+const beforeUnloadPatch = `    <!-- Block iframe beforeunload prompt; parent shell manages unsaved-tab warnings -->
     <script>
       const originalAddEventListener = window.addEventListener;
       window.addEventListener = function(type, listener, options) {
@@ -148,7 +148,7 @@ func readZipEntry(f *zip.File) ([]byte, error) {
 
 func patchViewerHTML(data []byte) ([]byte, error) {
 	const needle = "<head>"
-	if bytes.Contains(data, []byte("Block beforeunload prompt warning")) {
+	if bytes.Contains(data, []byte("Block iframe beforeunload prompt")) {
 		return data, nil
 	}
 	idx := bytes.Index(data, []byte(needle))

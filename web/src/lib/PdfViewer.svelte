@@ -1,10 +1,17 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { UnauthorizedError, overwritePDF, savePage } from './api';
+  import { UnauthorizedError, overwritePDF } from './api';
   import type { Category } from './types';
 
   interface PDFEventBus {
     on(event: string, listener: (evt: { pageNumber: number }) => void): void;
+  }
+
+  interface AnnotationStorageLike {
+    onSetModified?: (() => void) | null;
+    onResetModified?: (() => void) | null;
+    resetModified?: () => void;
+    modified?: boolean;
   }
 
   interface PDFViewerApplicationLike {
@@ -16,8 +23,10 @@
     };
     pdfDocument?: {
       saveDocument(): Promise<Uint8Array>;
+      annotationStorage?: AnnotationStorageLike;
     };
     eventBus?: PDFEventBus;
+    _annotationStorageModified?: boolean;
   }
 
   interface PDFWindow extends Window {
@@ -30,9 +39,13 @@
     title: string;
     pdfUrl: string;
     initialPage: number;
+    active: boolean;
     onPageChange: (current: number, total: number) => void;
-    onAutoRead: (filename: string, page: number) => void;
-    onSavePageSynced: (filename: string, page: number, isRead: boolean) => void;
+    onDirtyChange: (dirty: boolean) => void;
+    onToggleFocus: () => void;
+    onExitFocus: () => void;
+    onFocusSearch: () => void;
+    onToast: (kind: 'info' | 'success' | 'error', text: string) => void;
     onUnauthorized: () => void;
   }
 
@@ -42,32 +55,32 @@
     title,
     pdfUrl,
     initialPage,
+    active,
     onPageChange,
-    onAutoRead,
-    onSavePageSynced,
+    onDirtyChange,
+    onToggleFocus,
+    onExitFocus,
+    onFocusSearch,
+    onToast,
     onUnauthorized,
   }: Props = $props();
 
   let iframeEl: HTMLIFrameElement | undefined = $state();
-  let toast: { kind: 'info' | 'success' | 'error'; text: string } | null = $state(null);
+  let pdfAppRef: PDFViewerApplicationLike | null = null;
+  let iframeWinRef: PDFWindow | null = null;
   let saving = $state(false);
-
   let readyTimer: ReturnType<typeof setInterval> | undefined;
-  let savePageTimer: ReturnType<typeof setTimeout> | undefined;
-  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  let pollDirtyTimer: ReturnType<typeof setInterval> | undefined;
   let cleanupKeydown: (() => void) | undefined;
+  let lastDirty = false;
+  let restoredOnce = false;
 
-  let viewerSrc = $derived(
-    `/pdfjs/web/viewer.html?file=${encodeURIComponent(pdfUrl)}`,
-  );
+  let viewerSrc = $derived(`/pdfjs/web/viewer.html?file=${encodeURIComponent(pdfUrl)}`);
 
-  function showToast(kind: 'info' | 'success' | 'error', text: string, durationMs = 3500) {
-    toast = { kind, text };
-    if (toastTimer) clearTimeout(toastTimer);
-    if (durationMs > 0) {
-      toastTimer = setTimeout(() => {
-        toast = null;
-      }, durationMs);
+  function emitDirty(next: boolean) {
+    if (next !== lastDirty) {
+      lastDirty = next;
+      onDirtyChange(next);
     }
   }
 
@@ -76,27 +89,30 @@
       clearInterval(readyTimer);
       readyTimer = undefined;
     }
-    if (savePageTimer) {
-      clearTimeout(savePageTimer);
-      savePageTimer = undefined;
+    if (pollDirtyTimer) {
+      clearInterval(pollDirtyTimer);
+      pollDirtyTimer = undefined;
     }
     if (cleanupKeydown) {
       cleanupKeydown();
       cleanupKeydown = undefined;
     }
+    pdfAppRef = null;
+    iframeWinRef = null;
   }
 
   onDestroy(() => {
     clearHooks();
-    if (toastTimer) clearTimeout(toastTimer);
   });
 
-  async function saveAnnotatedPdf(pdfApp: PDFViewerApplicationLike, iframeWin: PDFWindow) {
-    if (saving || !pdfApp.pdfDocument) return;
+  export async function save(): Promise<boolean> {
+    const app = pdfAppRef;
+    const win = iframeWinRef;
+    if (saving || !app?.pdfDocument) return false;
     saving = true;
 
-    const btn = iframeWin.document.getElementById('download');
-    const secBtn = iframeWin.document.getElementById('secondaryDownload');
+    const btn = win?.document.getElementById('downloadButton');
+    const secBtn = win?.document.getElementById('secondaryDownload');
     if (btn) {
       btn.style.pointerEvents = 'none';
       btn.style.opacity = '0.5';
@@ -106,18 +122,24 @@
       secBtn.style.opacity = '0.5';
     }
 
-    showToast('info', 'Saving annotations to server…', 0);
+    onToast('info', 'Saving PDF annotations…');
     try {
-      const data = await pdfApp.pdfDocument.saveDocument();
+      const data = await app.pdfDocument.saveDocument();
       await overwritePDF(category, filename, data);
-      showToast('success', 'Annotations saved directly to server disk.');
+      // Reset PDF.js modified flag after a confirmed atomic server write.
+      app.pdfDocument.annotationStorage?.resetModified?.();
+      delete app._annotationStorageModified;
+      emitDirty(false);
+      onToast('success', 'Highlights saved to disk.');
+      return true;
     } catch (err) {
       if (err instanceof UnauthorizedError) {
         onUnauthorized();
-        return;
+        return false;
       }
-      const msg = err instanceof Error ? err.message : 'Failed to save annotations';
-      showToast('error', `Failed to save: ${msg}`, 6000);
+      const msg = err instanceof Error ? err.message : 'Failed to save PDF';
+      onToast('error', `Save failed: ${msg}`);
+      return false;
     } finally {
       saving = false;
       if (btn) {
@@ -131,11 +153,30 @@
     }
   }
 
-  function attachButtonOverride(
-    iframeWin: PDFWindow,
-    id: string,
-    pdfApp: PDFViewerApplicationLike,
-  ) {
+  export function goToPage(page: number) {
+    const app = pdfAppRef;
+    if (!app?.pdfViewer) return;
+    const total = app.pagesCount || app.pdfViewer.pagesCount || 0;
+    const clamped = Math.max(1, total > 0 ? Math.min(total, page) : page);
+    app.pdfViewer.currentPageNumber = clamped;
+  }
+
+  export function toggleHighlightTool(): boolean {
+    const win = iframeWinRef;
+    if (!win) return false;
+    const btn = win.document.getElementById('editorHighlightButton') as HTMLButtonElement | null;
+    if (btn) {
+      btn.click();
+      return btn.getAttribute('aria-pressed') === 'true';
+    }
+    return false;
+  }
+
+  export function isSaving(): boolean {
+    return saving;
+  }
+
+  function attachButtonOverride(iframeWin: PDFWindow, id: string) {
     const existing = iframeWin.document.getElementById(id);
     if (!existing || !existing.parentNode) return;
     const replacement = existing.cloneNode(true) as HTMLElement;
@@ -143,73 +184,105 @@
     replacement.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      void saveAnnotatedPdf(pdfApp, iframeWin);
+      void save();
     });
   }
 
-  function onViewerReady(pdfApp: PDFViewerApplicationLike, iframeWin: PDFWindow) {
-    // 1. Override primary and secondary toolbar download buttons.
-    attachButtonOverride(iframeWin, 'download', pdfApp);
-    attachButtonOverride(iframeWin, 'secondaryDownload', pdfApp);
+  function hookAnnotationStorage(app: PDFViewerApplicationLike) {
+    const storage = app.pdfDocument?.annotationStorage;
+    if (!storage) return;
+    const origSet = storage.onSetModified;
+    const origReset = storage.onResetModified;
+    storage.onSetModified = () => {
+      origSet?.();
+      emitDirty(true);
+    };
+    storage.onResetModified = () => {
+      origReset?.();
+      emitDirty(false);
+    };
+  }
 
-    // 2. Capture Ctrl+S / Cmd+S before PDF.js handles it.
+  function onViewerReady(pdfApp: PDFViewerApplicationLike, iframeWin: PDFWindow) {
+    pdfAppRef = pdfApp;
+    iframeWinRef = iframeWin;
+
+    // PDF.js 6.x uses #downloadButton (legacy 3.x used #download).
+    attachButtonOverride(iframeWin, 'downloadButton');
+    attachButtonOverride(iframeWin, 'download');
+    attachButtonOverride(iframeWin, 'secondaryDownload');
+
+    // Keyboard shortcuts forwarded from inside the PDF.js iframe.
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         e.stopPropagation();
-        void saveAnnotatedPdf(pdfApp, iframeWin);
+        void save();
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName ?? '';
+      const typing =
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        Boolean(target?.isContentEditable);
+      if (e.key === 'Escape' && !typing) {
+        onExitFocus();
+        return;
+      }
+      if (typing) return;
+      if (e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        onToggleFocus();
+      } else if (e.key === '/') {
+        e.preventDefault();
+        onFocusSearch();
       }
     };
     iframeWin.addEventListener('keydown', onKeyDown, true);
     cleanupKeydown = () => iframeWin.removeEventListener('keydown', onKeyDown, true);
 
-    const activeFile = filename;
-    const targetPage = initialPage;
-
     const restorePage = () => {
       const total = pdfApp.pagesCount || pdfApp.pdfViewer?.pagesCount || 0;
-      if (targetPage > 1 && targetPage <= total && pdfApp.pdfViewer) {
-        setTimeout(() => {
-          if (pdfApp.pdfViewer) {
-            pdfApp.pdfViewer.currentPageNumber = targetPage;
-          }
-        }, 100);
-        onPageChange(targetPage, total);
-      } else if (total > 0) {
-        onPageChange(1, total);
+      hookAnnotationStorage(pdfApp);
+      if (!restoredOnce && total > 0) {
+        restoredOnce = true;
+        if (initialPage > 1 && initialPage <= total && pdfApp.pdfViewer) {
+          setTimeout(() => {
+            if (pdfApp.pdfViewer) {
+              pdfApp.pdfViewer.currentPageNumber = initialPage;
+            }
+          }, 80);
+          onPageChange(initialPage, total);
+        } else {
+          onPageChange(1, total);
+        }
       }
     };
 
+    pdfApp.eventBus?.on('documentloaded', () => hookAnnotationStorage(pdfApp));
     pdfApp.eventBus?.on('pagesinit', () => restorePage());
     if (pdfApp.pdfViewer?.pagesCount) {
       restorePage();
     }
 
     pdfApp.eventBus?.on('pagechanging', (evt) => {
-      const pageNum = evt.pageNumber;
       const total = pdfApp.pagesCount || pdfApp.pdfViewer?.pagesCount || 0;
-      onPageChange(pageNum, total);
-
-      const reachedEnd = total > 0 && pageNum === total;
-      if (reachedEnd) {
-        onAutoRead(activeFile, pageNum);
-      }
-      if (savePageTimer) clearTimeout(savePageTimer);
-      savePageTimer = setTimeout(() => {
-        onSavePageSynced(activeFile, pageNum, reachedEnd);
-        void savePage(activeFile, pageNum, reachedEnd).catch((err) => {
-          if (err instanceof UnauthorizedError) {
-            onUnauthorized();
-            return;
-          }
-          console.error('Failed to save page position', err);
-        });
-      }, 750);
+      onPageChange(evt.pageNumber, total);
     });
+
+    // Fallback check in case PDF.js replaces annotationStorage after load.
+    pollDirtyTimer = setInterval(() => {
+      if (pdfAppRef?._annotationStorageModified) {
+        emitDirty(true);
+      }
+    }, 800);
   }
 
   function handleIframeLoad() {
     clearHooks();
+    restoredOnce = false;
     const iframeWin = iframeEl?.contentWindow as PDFWindow | null;
     if (!iframeWin) return;
 
@@ -222,7 +295,7 @@
           if (readyTimer) clearInterval(readyTimer);
           readyTimer = undefined;
           onViewerReady(app, iframeWin);
-        } else if (attempts > 200) {
+        } else if (attempts > 250) {
           if (readyTimer) clearInterval(readyTimer);
           readyTimer = undefined;
         }
@@ -234,12 +307,7 @@
   }
 </script>
 
-<div class="viewer-body">
-  {#if toast}
-    <div class={['save-toast', `toast-${toast.kind}`]} role="status" aria-live="polite">
-      {toast.text}
-    </div>
-  {/if}
+<div class={['viewer-slot', { hidden: !active }]}>
   <iframe
     bind:this={iframeEl}
     {title}
@@ -250,11 +318,14 @@
 </div>
 
 <style>
-  .viewer-body {
-    flex: 1;
-    position: relative;
+  .viewer-slot {
+    position: absolute;
+    inset: 0;
     display: flex;
-    min-height: 0;
+  }
+
+  .viewer-slot.hidden {
+    display: none;
   }
 
   .pdf-frame {
@@ -262,36 +333,6 @@
     width: 100%;
     height: 100%;
     border: none;
-  }
-
-  .save-toast {
-    position: absolute;
-    top: 0.75rem;
-    right: 1rem;
-    z-index: 20;
-    padding: 0.55rem 0.9rem;
-    border-radius: 8px;
-    font-size: 0.82rem;
-    font-weight: 500;
-    backdrop-filter: blur(12px);
-    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.4);
-  }
-
-  .toast-info {
-    background: hsla(210, 40%, 16%, 0.92);
-    border: 1px solid hsla(210, 75%, 55%, 0.45);
-    color: hsl(210, 90%, 82%);
-  }
-
-  .toast-success {
-    background: hsla(142, 45%, 14%, 0.94);
-    border: 1px solid hsla(142, 70%, 48%, 0.55);
-    color: hsl(142, 80%, 72%);
-  }
-
-  .toast-error {
-    background: hsla(0, 50%, 16%, 0.95);
-    border: 1px solid hsla(0, 80%, 58%, 0.6);
-    color: hsl(0, 90%, 78%);
+    background: #0a0c0f;
   }
 </style>

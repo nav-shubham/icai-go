@@ -20,9 +20,30 @@ var (
 	ErrInvalidFilename = errors.New("invalid filename")
 	// ErrNotFound indicates the requested PDF does not exist in the category folders.
 	ErrNotFound = errors.New("pdf not found")
-	// ErrInvalidPDF indicates uploaded bytes do not begin with the %PDF header.
+	// ErrInvalidPDF indicates uploaded bytes are not a complete PDF document.
 	ErrInvalidPDF = errors.New("invalid PDF bytes received")
 )
+
+const pdfEOFTailWindow = 1024
+
+// IsValidPDF verifies that data starts with a %PDF header and contains a %%EOF
+// marker near the end of the file so truncated uploads are rejected.
+func IsValidPDF(data []byte) bool {
+	if !bytes.HasPrefix(data, []byte("%PDF")) {
+		return false
+	}
+	tail := data
+	if len(tail) > pdfEOFTailWindow {
+		tail = tail[len(tail)-pdfEOFTailWindow:]
+	}
+	return bytes.Contains(tail, []byte("%%EOF"))
+}
+
+// IsValidCategory reports whether category is a known library category key.
+func IsValidCategory(category string) bool {
+	_, ok := categoryFolders[category]
+	return ok
+}
 
 var categoryFolders = map[string][]string{
 	"student":   {"students_journal"},
@@ -170,7 +191,7 @@ func (l *Library) OverwritePDF(category, filename string, data []byte) error {
 	if err := ValidateFilename(filename); err != nil {
 		return err
 	}
-	if !bytes.HasPrefix(data, []byte("%PDF")) {
+	if !IsValidPDF(data) {
 		return ErrInvalidPDF
 	}
 

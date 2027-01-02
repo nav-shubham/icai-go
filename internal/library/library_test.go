@@ -77,16 +77,21 @@ func TestExpertFallbackLookupOrder(t *testing.T) {
 
 func TestOverwriteBackupAndRejectedSave(t *testing.T) {
 	libDir, dataDir, lib := setupTestLib(t)
-	origBytes := []byte("%PDF-1.7 original content")
+	origBytes := []byte("%PDF-1.7 original content\n%%EOF\n")
 	target := filepath.Join(libDir, "students_journal", "sample.pdf")
 	if err := os.WriteFile(target, origBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	// 1. Rejected save leaves original untouched and creates no backup/temp file.
-	err := lib.OverwritePDF("student", "sample.pdf", []byte("NOT A PDF"))
+	// 1a. Rejected invalid header leaves original untouched and creates no backup/temp file.
+	err := lib.OverwritePDF("student", "sample.pdf", []byte("NOT A PDF\n%%EOF\n"))
 	if !errors.Is(err, library.ErrInvalidPDF) {
-		t.Fatalf("expected ErrInvalidPDF, got %v", err)
+		t.Fatalf("expected ErrInvalidPDF for bad header, got %v", err)
+	}
+	// 1b. Truncated PDF starting with %PDF but missing %%EOF is also rejected.
+	err = lib.OverwritePDF("student", "sample.pdf", []byte("%PDF-1.7 truncated body"))
+	if !errors.Is(err, library.ErrInvalidPDF) {
+		t.Fatalf("expected ErrInvalidPDF for missing %%%%EOF, got %v", err)
 	}
 	got, _ := os.ReadFile(target)
 	if !bytes.Equal(got, origBytes) {
@@ -97,20 +102,20 @@ func TestOverwriteBackupAndRejectedSave(t *testing.T) {
 		t.Fatal("rejected save must not create a backup")
 	}
 
-	// 2. First valid overwrite backs up original and replaces target.
-	v2 := []byte("%PDF-1.7 annotated v2")
+	// 2. First valid overwrite with highlight annotation backs up original and replaces target.
+	v2 := []byte("%PDF-1.7\n<< /Type /Annot /Subtype /Highlight /Contents (key note) >>\n%%EOF\n")
 	if err := lib.OverwritePDF("student", "sample.pdf", v2); err != nil {
 		t.Fatalf("first overwrite failed: %v", err)
 	}
-	if got, _ := os.ReadFile(target); !bytes.Equal(got, v2) {
-		t.Fatalf("expected v2 in target, got %q", got)
+	if got, _ := os.ReadFile(target); !bytes.Equal(got, v2) || !bytes.Contains(got, []byte("/Subtype /Highlight")) {
+		t.Fatalf("expected v2 with highlight in target, got %q", got)
 	}
 	if gotBak, _ := os.ReadFile(backupPath); !bytes.Equal(gotBak, origBytes) {
 		t.Fatalf("expected original bytes in backup, got %q", gotBak)
 	}
 
 	// 3. Second valid overwrite keeps original backup intact.
-	v3 := []byte("%PDF-1.7 annotated v3")
+	v3 := []byte("%PDF-1.7 annotated v3\n%%EOF\n")
 	if err := lib.OverwritePDF("student", "sample.pdf", v3); err != nil {
 		t.Fatalf("second overwrite failed: %v", err)
 	}
@@ -121,7 +126,25 @@ func TestOverwriteBackupAndRejectedSave(t *testing.T) {
 		t.Fatalf("second overwrite replaced original backup: %q", gotBak)
 	}
 
-	// 4. No leftover temp files in category folder.
+	// 4. Same filename in a different category gets its own isolated backup.
+	memberOrig := []byte("%PDF-1.7 member original\n%%EOF\n")
+	memberTarget := filepath.Join(libDir, "members_journal", "parts", "sample.pdf")
+	if err := os.WriteFile(memberTarget, memberOrig, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	memberV2 := []byte("%PDF-1.7 member highlighted\n%%EOF\n")
+	if err := lib.OverwritePDF("member", "sample.pdf", memberV2); err != nil {
+		t.Fatalf("member overwrite failed: %v", err)
+	}
+	memberBak := filepath.Join(dataDir, "backups", "member", "sample.pdf")
+	if gotBak, _ := os.ReadFile(memberBak); !bytes.Equal(gotBak, memberOrig) {
+		t.Fatalf("expected member original backup, got %q", gotBak)
+	}
+	if gotBak, _ := os.ReadFile(backupPath); !bytes.Equal(gotBak, origBytes) {
+		t.Fatalf("student backup was affected by member overwrite: %q", gotBak)
+	}
+
+	// 5. No leftover temp files in category folder.
 	entries, err := os.ReadDir(filepath.Join(libDir, "students_journal"))
 	if err != nil {
 		t.Fatal(err)

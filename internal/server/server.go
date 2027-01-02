@@ -17,11 +17,15 @@ import (
 	"github.com/nav-shubham/icai-go/internal/index"
 	"github.com/nav-shubham/icai-go/internal/library"
 	"github.com/nav-shubham/icai-go/internal/readstate"
+	"github.com/nav-shubham/icai-go/internal/userdata"
 )
 
 const (
-	maxPDFUploadBytes = 200 << 20 // 200 MiB
+	// Largest library PDF is ~230.8 MiB (242,039,761 bytes); leave ample headroom
+	// for highlight annotations added inside PDF.js.
+	maxPDFUploadBytes = 350 << 20 // 350 MiB
 	maxFormBytes      = 64 << 10  // 64 KiB
+	maxJSONBytes      = 4 << 20   // 4 MiB
 )
 
 // Server serves the ICAI reader API, PDFs, PDF.js viewer, and UI assets.
@@ -29,9 +33,11 @@ type Server struct {
 	auth      *auth.Manager
 	index     *index.Store
 	readState *readstate.Store
+	userData  *userdata.Store
 	lib       *library.Library
 	uiFS      fs.FS
 	pdfjsFS   fs.FS
+	csrf      *http.CrossOriginProtection
 }
 
 // Options configures a Server instance.
@@ -39,6 +45,7 @@ type Options struct {
 	Auth      *auth.Manager
 	Index     *index.Store
 	ReadState *readstate.Store
+	UserData  *userdata.Store
 	Library   *library.Library
 	UIFS      fs.FS
 	PDFJSFS   fs.FS
@@ -50,13 +57,16 @@ func New(opts Options) *Server {
 		auth:      opts.Auth,
 		index:     opts.Index,
 		readState: opts.ReadState,
+		userData:  opts.UserData,
 		lib:       opts.Library,
 		uiFS:      opts.UIFS,
 		pdfjsFS:   opts.PDFJSFS,
+		csrf:      http.NewCrossOriginProtection(),
 	}
 }
 
-// Handler returns the root http.Handler with standard-library routing.
+// Handler returns the root http.Handler with standard-library routing and
+// cross-origin protection on state-changing routes.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -66,9 +76,9 @@ func (s *Server) Handler() http.Handler {
 
 		switch {
 		case p == "/api/login":
-			s.handleLogin(w, r)
+			s.protectUnsafe(w, r, s.handleLogin)
 		case p == "/api/logout":
-			s.handleLogout(w, r)
+			s.protectUnsafe(w, r, s.handleLogout)
 		case p == "/" || p == "/index.html":
 			s.handleIndexHTML(w, r)
 		case strings.HasPrefix(p, "/assets/"):
@@ -78,13 +88,33 @@ func (s *Server) Handler() http.Handler {
 		case p == "/api/read_status":
 			s.requireAuth(w, r, s.handleReadStatus)
 		case p == "/api/mark_read":
-			s.requireAuth(w, r, s.handleMarkRead)
+			s.requireAuth(w, r, s.protectLegacyGET(s.handleMarkRead))
 		case p == "/api/toggle_read":
-			s.requireAuth(w, r, s.handleToggleRead)
+			s.requireAuth(w, r, s.protectLegacyGET(s.handleToggleRead))
 		case p == "/api/save_page":
-			s.requireAuth(w, r, s.handleSavePage)
+			s.requireAuth(w, r, s.protectLegacyGET(s.handleSavePage))
 		case p == "/api/overwrite_pdf":
-			s.requireAuthMsg(w, r, "Unauthorized", s.handleOverwritePDF)
+			s.requireAuthMsg(w, r, "Unauthorized", func(w http.ResponseWriter, r *http.Request) {
+				s.protectUnsafe(w, r, s.handleOverwritePDF)
+			})
+		case p == "/api/study":
+			s.requireAuth(w, r, s.handleStudyGet)
+		case p == "/api/study/meta":
+			s.requireAuth(w, r, func(w http.ResponseWriter, r *http.Request) {
+				s.protectUnsafe(w, r, s.handleStudyMeta)
+			})
+		case p == "/api/study/read":
+			s.requireAuth(w, r, func(w http.ResponseWriter, r *http.Request) {
+				s.protectUnsafe(w, r, s.handleStudyRead)
+			})
+		case p == "/api/study/reading_list":
+			s.requireAuth(w, r, func(w http.ResponseWriter, r *http.Request) {
+				s.protectUnsafe(w, r, s.handleStudyReadingList)
+			})
+		case p == "/api/study/tabs":
+			s.requireAuth(w, r, func(w http.ResponseWriter, r *http.Request) {
+				s.protectUnsafe(w, r, s.handleStudyTabs)
+			})
 		case strings.HasPrefix(p, "/pdf/"):
 			s.requireAuth(w, r, s.handlePDF)
 		case strings.HasPrefix(p, "/pdfjs/"):
@@ -100,6 +130,41 @@ func (s *Server) Handler() http.Handler {
 			http.NotFound(w, r)
 		}
 	})
+}
+
+func (s *Server) protectUnsafe(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
+	if err := s.csrf.Check(r); err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"success": false,
+			"message": "Cross-origin request rejected",
+		})
+		return
+	}
+	next(w, r)
+}
+
+// protectLegacyGET enforces cross-origin checks on legacy state-changing GET routes
+// because http.CrossOriginProtection allows safe methods by default.
+func (s *Server) protectLegacyGET(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs == "cross-site" {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"success": false,
+				"message": "Cross-origin request rejected",
+			})
+			return
+		}
+		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+			if u, err := url.Parse(origin); err != nil || !strings.EqualFold(u.Host, r.Host) {
+				writeJSON(w, http.StatusForbidden, map[string]any{
+					"success": false,
+					"message": "Cross-origin request rejected",
+				})
+				return
+			}
+		}
+		next(w, r)
+	}
 }
 
 func (s *Server) requireAuth(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
@@ -263,7 +328,8 @@ func (s *Server) handleMarkRead(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	filename := r.URL.Query().Get("filename")
+	q := r.URL.Query()
+	filename := q.Get("filename")
 	if filename == "" {
 		http.Error(w, "Missing filename", http.StatusBadRequest)
 		return
@@ -273,6 +339,11 @@ func (s *Server) handleMarkRead(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Failed to update read status", http.StatusInternalServerError)
 		return
 	}
+	if cat := q.Get("category"); cat != "" && s.userData != nil {
+		if _, err := s.userData.SetReadAt(cat, filename, true); err != nil {
+			slog.Warn("record readAt failed", "category", cat, "filename", filename, "error", err)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true})
 }
 
@@ -281,7 +352,8 @@ func (s *Server) handleToggleRead(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	filename := r.URL.Query().Get("filename")
+	q := r.URL.Query()
+	filename := q.Get("filename")
 	if filename == "" {
 		http.Error(w, "Missing filename", http.StatusBadRequest)
 		return
@@ -291,6 +363,11 @@ func (s *Server) handleToggleRead(w http.ResponseWriter, r *http.Request) {
 		slog.Error("toggle_read failed", "filename", filename, "error", err)
 		http.Error(w, "Failed to update read status", http.StatusInternalServerError)
 		return
+	}
+	if cat := q.Get("category"); cat != "" && s.userData != nil {
+		if _, err := s.userData.SetReadAt(cat, filename, isRead); err != nil {
+			slog.Warn("record readAt failed", "category", cat, "filename", filename, "error", err)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "isRead": isRead})
 }
@@ -313,9 +390,187 @@ func (s *Server) handleSavePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	isRead := strings.EqualFold(q.Get("is_read"), "true")
+	prevRead := s.readState.Snapshot()[filename].IsRead
 	if err := s.readState.SavePage(filename, page, isRead); err != nil {
 		slog.Error("save_page failed", "filename", filename, "page", page, "error", err)
 		http.Error(w, "Failed to save page", http.StatusInternalServerError)
+		return
+	}
+	if isRead && !prevRead && s.userData != nil {
+		if cat := q.Get("category"); cat != "" {
+			if _, err := s.userData.SetReadAt(cat, filename, true); err != nil {
+				slog.Warn("record readAt failed", "category", cat, "filename", filename, "error", err)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true})
+}
+
+func (s *Server) handleStudyGet(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.userData == nil {
+		writeJSON(w, http.StatusOK, userdata.State{
+			Articles:    map[string]userdata.ArticleMeta{},
+			ReadingList: []userdata.ItemRef{},
+			OpenTabs:    []userdata.OpenTab{},
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.userData.Snapshot())
+}
+
+func (s *Server) handleStudyMeta(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut && r.Method != http.MethodPost {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.userData == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"success": false, "message": "Study store not configured"})
+		return
+	}
+	var req struct {
+		Category      string                  `json:"category"`
+		Filename      string                  `json:"filename"`
+		Bookmarked    bool                    `json:"bookmarked"`
+		PageBookmarks []userdata.PageBookmark `json:"pageBookmarks"`
+		Tags          []string                `json:"tags"`
+		Notes         string                  `json:"notes"`
+	}
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "Invalid JSON body"})
+		return
+	}
+	key, meta, err := s.userData.UpdateMeta(req.Category, req.Filename, req.Bookmarked, req.PageBookmarks, req.Tags, req.Notes)
+	if err != nil {
+		if errors.Is(err, userdata.ErrInvalidKey) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
+			return
+		}
+		slog.Error("study meta update failed", "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "Failed to save metadata"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "key": key, "meta": meta})
+}
+
+func (s *Server) handleStudyRead(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost && r.Method != http.MethodPut {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Category string `json:"category"`
+		Filename string `json:"filename"`
+		IsRead   bool   `json:"isRead"`
+		Page     int    `json:"page"`
+	}
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "Invalid JSON body"})
+		return
+	}
+	if _, _, err := userdata.ArticleKey(req.Category, req.Filename); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
+		return
+	}
+	page := req.Page
+	if page <= 0 {
+		existing := s.readState.Snapshot()[req.Filename]
+		if existing.Page > 0 {
+			page = existing.Page
+		} else {
+			page = 1
+		}
+	}
+	if req.IsRead {
+		if err := s.readState.SavePage(req.Filename, page, true); err != nil {
+			slog.Error("study read save_page failed", "error", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "Failed to save read state"})
+			return
+		}
+	} else {
+		// Ensure unread is stored explicitly while keeping page number.
+		if cur := s.readState.Snapshot()[req.Filename]; cur.IsRead {
+			if _, err := s.readState.ToggleRead(req.Filename); err != nil {
+				slog.Error("study read toggle failed", "error", err)
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "Failed to update read state"})
+				return
+			}
+		}
+	}
+	var readAt string
+	if s.userData != nil {
+		var err error
+		readAt, err = s.userData.SetReadAt(req.Category, req.Filename, req.IsRead)
+		if err != nil {
+			slog.Error("study readAt update failed", "error", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "Failed to save read date"})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"isRead":  req.IsRead,
+		"page":    page,
+		"readAt":  readAt,
+	})
+}
+
+func (s *Server) handleStudyReadingList(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut && r.Method != http.MethodPost {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.userData == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"success": false, "message": "Study store not configured"})
+		return
+	}
+	var req struct {
+		Items []userdata.ItemRef `json:"items"`
+	}
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "Invalid JSON body"})
+		return
+	}
+	saved, err := s.userData.SetReadingList(req.Items)
+	if err != nil {
+		if errors.Is(err, userdata.ErrInvalidKey) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
+			return
+		}
+		slog.Error("reading list save failed", "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "Failed to save reading list"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "items": saved})
+}
+
+func (s *Server) handleStudyTabs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut && r.Method != http.MethodPost {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.userData == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"success": false, "message": "Study store not configured"})
+		return
+	}
+	var req struct {
+		Tabs      []userdata.OpenTab `json:"tabs"`
+		ActiveTab *userdata.ItemRef  `json:"activeTab"`
+	}
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "Invalid JSON body"})
+		return
+	}
+	if err := s.userData.SetTabs(req.Tabs, req.ActiveTab); err != nil {
+		if errors.Is(err, userdata.ErrInvalidKey) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": err.Error()})
+			return
+		}
+		slog.Error("tabs save failed", "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "Failed to save tabs"})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true})
@@ -387,6 +642,29 @@ func (s *Server) handleOverwritePDF(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Require a known Content-Length so truncated uploads cannot pass silently.
+	if r.ContentLength < 0 {
+		writeJSON(w, http.StatusLengthRequired, map[string]any{
+			"success": false,
+			"message": "Content-Length header is required",
+		})
+		return
+	}
+	if r.ContentLength == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"success": false,
+			"message": "Empty PDF payload",
+		})
+		return
+	}
+	if r.ContentLength > maxPDFUploadBytes {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
+			"success": false,
+			"message": "PDF payload too large",
+		})
+		return
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, maxPDFUploadBytes)
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -404,6 +682,13 @@ func (s *Server) handleOverwritePDF(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if int64(len(data)) != r.ContentLength {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"success": false,
+			"message": "Incomplete upload: body length does not match Content-Length",
+		})
+		return
+	}
 
 	if err := s.lib.OverwritePDF(category, filename, data); err != nil {
 		switch {
@@ -412,7 +697,7 @@ func (s *Server) handleOverwritePDF(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, library.ErrInvalidFilename):
 			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "Invalid filename"})
 		case errors.Is(err, library.ErrInvalidPDF):
-			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "Invalid PDF bytes received"})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "Invalid or truncated PDF bytes received"})
 		case errors.Is(err, library.ErrNotFound):
 			writeJSON(w, http.StatusNotFound, map[string]any{"success": false, "message": "File not found"})
 		default:
@@ -515,6 +800,12 @@ func contentTypeForExt(ext string) string {
 		}
 		return "application/octet-stream"
 	}
+}
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBytes)
+	dec := json.NewDecoder(r.Body)
+	return dec.Decode(dst)
 }
 
 func acceptsGzip(header string) bool {

@@ -56,7 +56,7 @@ jobs:
         uses: actions/cache@v6.1.0
         with:
           path: web/pdfjs
-          key: pdfjs-3.11.174-${{ hashFiles('scripts/fetchpdfjs/main.go') }}
+          key: pdfjs-6.5.438-${{ hashFiles('scripts/fetchpdfjs/main.go') }}
 
       - name: Fetch pinned PDF.js
         run: go run ./scripts/fetchpdfjs

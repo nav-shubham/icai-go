@@ -20,8 +20,9 @@ import (
 )
 
 const (
-	// CookieName matches the legacy app.py cookie name.
-	CookieName = "session_token"
+	// CookieName is distinct from app.py's "session_token" so cookies do not
+	// collide across ports on localhost/127.0.0.1.
+	CookieName = "icai_go_session"
 	// DefaultSessionTTL is the lifetime of an issued login cookie.
 	DefaultSessionTTL = 7 * 24 * time.Hour
 	secretFileName    = "session.secret"

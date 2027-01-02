@@ -22,6 +22,7 @@ import (
 	"github.com/nav-shubham/icai-go/internal/library"
 	"github.com/nav-shubham/icai-go/internal/readstate"
 	"github.com/nav-shubham/icai-go/internal/server"
+	"github.com/nav-shubham/icai-go/internal/userdata"
 	"github.com/nav-shubham/icai-go/web"
 )
 
@@ -65,6 +66,11 @@ func run(host string, port int, libFlag, uiDir string) error {
 		return err
 	}
 
+	userStore, err := userdata.Open(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+
 	lib, err := library.Open(cfg.LibraryDir, cfg.DataDir)
 	if err != nil {
 		return err
@@ -95,6 +101,7 @@ func run(host string, port int, libFlag, uiDir string) error {
 		Auth:      authMgr,
 		Index:     index.NewStore(indexPath),
 		ReadState: readStore,
+		UserData:  userStore,
 		Library:   lib,
 		UIFS:      uiFS,
 		PDFJSFS:   pdfjsFS,

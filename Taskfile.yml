@@ -10,7 +10,7 @@ tasks:
       - gofumpt -w .
 
   pdfjs:fetch:
-    desc: Download and verify pinned PDF.js 3.11.174 into web/pdfjs
+    desc: Download and verify pinned PDF.js 6.5.438 into web/pdfjs
     cmds:
       - go run ./scripts/fetchpdfjs
 
